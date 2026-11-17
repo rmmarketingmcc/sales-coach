@@ -21,6 +21,22 @@ It works with Google Meet, Zoom, Teams, Slack, FaceTime and WhatsApp calls, and 
 
 **Status: 0.2, early.** It runs every day on our own Macs, and friends are trying it. The plan is in [ROADMAP.md](ROADMAP.md).
 
+## An open-source alternative to Otter, Fireflies, Fathom, tl;dv, MeetGeek and Gong
+
+Sales Coach is free, local and bot-free. Where it differs from the usual note takers and call recorders:
+
+| | Sales Coach | Otter, Fireflies, Fathom, tl;dv, MeetGeek, Gong |
+|---|---|---|
+| Joins the call | Nothing joins: it listens on your Mac | Usually a bot joins the meeting |
+| During the call | Talk share, a checklist for this call, one cue at a time | Mostly a live transcript; the analysis comes after |
+| Audio | Never leaves your Mac | Uploaded to their cloud |
+| Price | Free, MIT; the AI runs on your own Claude account | Monthly subscription |
+| Team features (shared library, CRM sync, admin) | None | Yes |
+| Platform | macOS on Apple Silicon; the app's screens are in Danish | Web and all platforms |
+
+Pick one of them if you need a team workspace or Windows. Pick this if you want coaching while you talk, and your
+calls on your own machine.
+
 ## Install
 
 Everything a user sees (the guide page, the installer, the window, the menus and macOS's permission questions) is in Danish; this README and the code are in English.
