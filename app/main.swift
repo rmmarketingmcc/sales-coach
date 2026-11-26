@@ -326,8 +326,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
     var onTop: Bool {
         get { prefs.object(forKey: "onTop") as? Bool ?? true }
-        set { prefs.set(newValue, forKey: "onTop"); window.level = newValue ? .statusBar : .normal }
+        set { prefs.set(newValue, forKey: "onTop"); applyLevel() }
     }
+    // During a call the window is always on top, whatever "Hold øverst" says: at normal level it can't join
+    // another app's full-screen Space, so with Meet in full-screen it sat on the desktop behind the call.
+    var callOnTop = false { didSet { if callOnTop != oldValue { applyLevel() } } }
+    func applyLevel() { window.level = onTop || callOnTop ? .statusBar : .normal }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // the Dock tile from the bundle's own icon, not a copy the Dock kept from an older build
@@ -355,7 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         web.uiDelegate = self
         web.pageZoom = zoom
         window.contentView = web
-        window.level = onTop ? .statusBar : .normal
+        applyLevel()
 
         if !window.setFrameUsingName("SalesCoachWindow"), let screen = NSScreen.main {
             let v = screen.visibleFrame   // first time: top right corner
@@ -805,6 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                         }
                     }
                 }
+                self.callOnTop = newCall != nil
                 // A new call: open next to it. A call already placed is left where you moved it.
                 if let newCall, newCall != self.callKey, (self.settings["auto_open"] as? String) != "never" {
                     self.callKey = newCall
