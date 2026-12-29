@@ -127,11 +127,20 @@
   .cc .book.done { font-weight: 600; }
   .cc .book .clash { color: var(--crit); font-size: 12px; font-weight: 600; }
   .cc .book .save { justify-self: start; font: 600 13px var(--font); border-radius: 6px; padding: 6px 14px; cursor: pointer; background: var(--brand); color: var(--ink); border: 0; }
-  .cc .lbar { position: sticky; bottom: 0; display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; padding: 8px 2px 4px; background: var(--ground); border-top: 1px solid var(--line); margin-top: 4px; }
-  .cc .lbar::-webkit-scrollbar { display: none; }
-  .cc .lbar .chip { flex: none; }
-  /* one row of buttons; a fade at the right edge says there are more to swipe to */
-  .cc .lbar.more { -webkit-mask-image: linear-gradient(90deg, #000 82%, transparent); mask-image: linear-gradient(90deg, #000 82%, transparent); }
+  /* the buttons dock right above the phone call bar: --dock is its height, so they never hide behind it */
+  .cc .lbar { position: sticky; bottom: var(--dock, 0px); z-index: 3; padding: 8px 2px; background: var(--ground); border-top: 1px solid var(--line); margin-top: 4px; }
+  .cc .lbar .lrow { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 5px; padding: 1px 0 2px; }
+  .cc .lbar .lrow::-webkit-scrollbar { display: none; }
+  .cc .chip .ic { display: inline-flex; }
+  .cc .lbar .chip { flex: none; gap: 5px; min-height: 32px; padding: 3px 9px 3px 3px; border-radius: 10px; border-color: var(--line);
+    box-shadow: 0 1px 2px rgba(25, 34, 48, .06); transition: border-color .15s, box-shadow .15s, transform .15s; }
+  .cc .lbar .chip .ic { width: 24px; height: 24px; border-radius: 7px; align-items: center; justify-content: center; background: var(--brand-soft); color: var(--brand-ink); }
+  .cc .lbar .chip:hover { border-color: var(--brand); box-shadow: 0 2px 6px rgba(25, 34, 48, .10); transform: translateY(-1px); }
+  .cc .lbar .chip.primary .ic { background: rgba(255, 255, 255, .5); color: var(--ink); }
+  @media (prefers-reduced-motion: reduce) { .cc .lbar .chip, .cc .lbar .chip:hover { transition: none; transform: none; } }
+  /* one row of buttons; a fade at the right edge says there are more to swipe to (on the row, so the bar's own
+     background stays solid and nothing behind it shows through) */
+  .cc .lbar.more .lrow { -webkit-mask-image: linear-gradient(90deg, #000 82%, transparent); mask-image: linear-gradient(90deg, #000 82%, transparent); }
   .cc .links a, .cc .brief a { color: var(--brand-ink); font-weight: 600; text-decoration: none; }
   .cc .brief { display: grid; gap: 4px; margin-top: 6px; font-size: 13px; }
   .cc .bh { font-weight: 600; font-size: 12px; color: var(--faint); margin-top: 4px; }
@@ -151,9 +160,9 @@
   .mini > * { min-width: 0; }
   .mini .m-top > span:first-child { flex: none; white-space: nowrap; }
   /* the buttons stay one row in the small window: swipe sideways for the rest */
-  .mini .lbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-top: 6px; }
-  .mini .lbar::-webkit-scrollbar { display: none; }
-  .mini .lbar .chip { flex: none; }
+  .mini .lbar { padding-top: 6px; }
+  .mini .lbar .chip { min-height: 28px; padding: 2px 9px 2px 2px; }
+  .mini .lbar .chip .ic { width: 22px; height: 22px; border-radius: 6px; }
   .mini .next .nx, .mini .cue { overflow-wrap: anywhere; }
   .mini .m-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .mini .clock { font-size: 15px; }
@@ -464,7 +473,7 @@ function fillUpNext(st) {
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; }
 }
 function linksBar(ls, p) {
-  return (ls || []).length ? `<div class="lbar"${p ? ` data-p="${p}"` : ""}>${links({links: ls})}</div>` : "";
+  return (ls || []).length ? `<div class="lbar"${p ? ` data-p="${p}"` : ""}><div class="lrow">${links({links: ls})}</div></div>` : "";
 }
 
 // one plain stroke icon per kind of button, so they are found without reading ("make the
@@ -489,7 +498,7 @@ function linkKind(l) {
 function links(st) {
   return (st.links || []).map((l) => {
     const k = linkKind(l);
-    return `<a class="chip${k === "meet" ? " primary" : ""}" href="${esc(l.url)}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${esc(l.label)}</a>`;
+    return `<a class="chip${k === "meet" ? " primary" : ""}" href="${esc(l.url)}" target="_blank" rel="noopener"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg></span>${esc(l.label)}</a>`;
   }).join("");
 }
 
@@ -1287,19 +1296,24 @@ function phoneBar(st) {
   const html = !show ? "" : on
     ? `<button type="button" class="stop" id="phonebtn">${PHONE_ICON}<span>Stop telefonopkald</span><span class="ps">${st.active ? "optager nu" : "starter optagelsen..."}</span></button>`
     : `<div class="prow"><button type="button" id="phonebtn" class="quiet" title="Start et telefonopkald med telefonen på højttaler ved Mac'en">${PHONE_ICON}<span>Telefonopkald</span></button></div>`;
-  if (html === phoneHtml) return;
-  phoneHtml = html;
-  bar.innerHTML = html;
-  const b = $("#phonebtn");
-  if (b) b.onclick = () => {
-    if (window.COPILOT_PREVIEW) return;
-    b.disabled = true;
-    fetch("/phone", {method: "POST", body: JSON.stringify({on: !on})}).then(tick).catch(() => { b.disabled = false; });
-  };
+  if (html !== phoneHtml) {
+    phoneHtml = html;
+    bar.innerHTML = html;
+    const b = $("#phonebtn");
+    if (b) b.onclick = () => {
+      if (window.COPILOT_PREVIEW) return;
+      b.disabled = true;
+      fetch("/phone", {method: "POST", body: JSON.stringify({on: !on})}).then(tick).catch(() => { b.disabled = false; });
+    };
+  }
+  document.documentElement.style.setProperty("--dock", show ? `${bar.offsetHeight}px` : "0px");   // the buttons sit on top of it
 }
 
 function markMore() {
-  document.querySelectorAll("#app .lbar").forEach((b) => b.classList.toggle("more", b.scrollWidth > b.clientWidth + 1));
+  document.querySelectorAll("#app .lbar").forEach((b) => {
+    const r = b.querySelector(".lrow");
+    b.classList.toggle("more", !!r && r.scrollWidth > r.clientWidth + 1);
+  });
 }
 
 // ---- the timer you set yourself (2, 5, 10, 15, 30 minutes or your own), a beep at zero. Its own strip above
