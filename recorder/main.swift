@@ -562,8 +562,9 @@ final class Recording {
         writeMeta(status: "recording")
     }
 
+    /// quiet: a failed try is not logged again (the mic retry in followCallMic tries every few seconds all call).
     @discardableResult
-    private func startSegment(track: String) -> Bool {
+    private func startSegment(track: String, quiet: Bool = false) -> Bool {
         let index = segments.filter { ($0["track"] as? String) == track }.count + 1
         let name = "\(track)_\(index).caf"
         let url = dir.appendingPathComponent(name)
@@ -573,8 +574,10 @@ final class Recording {
             return true
         } catch {
             let message = "\(track) track not recording: \(error)"
-            errors.append(message)
-            log(message)
+            if !quiet {
+                errors.append(message)
+                log(message)
+            }
             return false
         }
     }
@@ -600,6 +603,9 @@ final class Recording {
 
     private var lastMicDevice: AudioDeviceID?
     private var micMismatchPolls = 0
+    private var micMissingPolls = 0
+    private var micRetryFailed = false
+    private let micRetryEvery = 5   // polls (pollInterval 1 s)
 
     /// The mic to record: the one the call app records from (the one we were on if the app still uses it, else
     /// the default input if the app uses that too), else the default input (nil). A phone call on speaker has no
@@ -627,7 +633,31 @@ final class Recording {
     /// mid-call, or never on the default), roll to a new segment on its mic. Two polls in a row, so the moment of
     /// a switch (the app briefly on both mics, or on none) is not a roll.
     func followCallMic(_ holders: [AudioProcess]) {
-        guard forcedMic == nil, trigger != "phone", !stopped, let current = mic.device else {
+        guard forcedMic == nil, !stopped else {
+            micMismatchPolls = 0
+            return
+        }
+        guard let current = mic.device else {
+            // No mic track: it failed at the start and its quick retries ran out. A laptop mic can have no input
+            // format for the first seconds while AirPods take over, and then the whole call lost your side. Keep
+            // trying every few seconds for as long as the call runs; a new generation cancels any restart still
+            // pending, so two starts never race.
+            micMismatchPolls = 0
+            micMissingPolls += 1
+            guard micMissingPolls >= micRetryEvery else { return }
+            micMissingPolls = 0
+            micGeneration += 1
+            if startSegment(track: "mic", quiet: micRetryFailed) {
+                log("mic track recovered on \(mic.device.map(deviceName) ?? "the default input")")
+                micRetryFailed = false
+                writeMeta(status: "recording")
+            } else {
+                micRetryFailed = true
+            }
+            return
+        }
+        micMissingPolls = 0
+        guard trigger != "phone" else {
             micMismatchPolls = 0
             return
         }
@@ -822,6 +852,7 @@ final class Controller {
             }
         }
         if let recording, recording.trigger == "phone" {
+            recording.followCallMic(holders)   // only the retry of a mic that failed: both voices are on it
             if !phone {
                 finish(recording, reason: "phone call stopped in Sales Coach")
             } else if recording.duration >= maxDuration {
