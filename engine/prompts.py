@@ -49,8 +49,10 @@ known. A client meeting, kick-off or team call has no booking item: those meetin
 in the calendar already.
 
 {line} Write what was meant, not a misheard word from speech-to-text. label: max 5 words (e.g. "{ex_label}"). \
-say: the line they would actually say, max 15 words, taken from the sources when they have one. why: max 4 \
-words (e.g. "{ex_why}"). No em dashes anywhere.
+say: the line they would actually say, max 15 words, taken from the sources when they have one. An estimate of \
+one of the other side's numbers (ESTIMATES TO CONFIRM, or a guess in their own notes) is asked as a confirm \
+question with the number in it, so the other side only corrects it (e.g. "{ex_ask}"); it stays an estimate until \
+they say their own number. why: max 4 words (e.g. "{ex_why}"). No em dashes anywhere.
 
 Also write the brief they read in the first seconds of the call, only from the sources; leave a field empty \
 rather than guess:

@@ -462,11 +462,17 @@ def last_call_with(emails: list[str], before: datetime, own: set[str]) -> tuple[
         body = (best[1] / "transcript.md").read_text(errors="ignore").split("## Transcript", 1)[-1]
         text = "(No summary for this call; its last minutes:)\n" + body.strip()[-3000:]
     try:
-        steps = ((json.loads((best[1] / "copilot.json").read_text()).get("debrief") or {}).get("next_steps") or [])
+        db = json.loads((best[1] / "copilot.json").read_text()).get("debrief") or {}
     except (OSError, ValueError):
-        steps = []
+        db = {}
+    steps = db.get("next_steps") or []
     if steps:
         text += "\nNext steps the coach found: " + "; ".join(steps)
+    # the coach's estimates of their numbers still unanswered: asked as a confirm question on this call
+    est = [e for e in db.get("estimates") or [] if isinstance(e, dict) and e.get("range")]
+    if est:
+        text += ("\nESTIMATES TO CONFIRM (the coach's guesses, not their numbers): "
+                 + "; ".join(f"{e.get('id')} about {e['range']}" + (f' ("{e["ask"]}")' if e.get("ask") else "") for e in est[:3]))
     return (best[0].astimezone(LOCAL_TZ).strftime("%Y-%m-%d"), text) if text.strip() else None
 
 
