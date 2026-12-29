@@ -1,5 +1,24 @@
 [
  {
+  "version": "0.2.4",
+  "date": "29 Dec 2026",
+  "notes": [
+   "Din side optages fra den mikrofon, mødet bruger, også når du skifter mikrofon midt i opkaldet",
+   "Driller mikrofonen i starten af et opkald, prøver optageren igen hvert femte sekund, så din side ikke går tabt",
+   "iPhone-opkald, du tager på Mac'en, optages af sig selv og stopper, når I lægger på",
+   "Et telefonopkald på højttaler stopper af sig selv efter 3 minutter, hvor ingen siger noget",
+   "Hænger optageren, starter den selv igen inden for to minutter, så en optagelse aldrig kører i timevis",
+   "Menulinjen viser alle dagens møder, og ét klik åbner mødet, også mens du er i et opkald",
+   "Aftalt viser alle aftaler, delt op i grupper, og efter opkaldet listen fra hele samtalen",
+   "Vurderingen efter opkaldet læser hele samtalen og bedømmer det, der blev sagt, ikke det, der var planlagt",
+   "Under opkaldet viser Overblik også Hvis de siger: deres sandsynlige tvivl med dit svar",
+   "Knapperne under et opkald ligger lige over knappen til telefonopkald, aldrig bag den",
+   "Coachens skøn over kundens tal kommer med til næste møde som et spørgsmål, de bare skal bekræfte",
+   "Spørger de, hvad det koster, foreslår coachen aldrig at vige uden om",
+   "Vinduet bliver øverst under et opkald, også når mødet kører i fuld skærm"
+  ]
+ },
+ {
   "version": "0.2.3",
   "date": "12 Nov 2026",
   "notes": [
