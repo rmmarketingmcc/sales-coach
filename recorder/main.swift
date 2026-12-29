@@ -8,6 +8,10 @@
 // Build: ./build.sh. Debug (launch through `open` so macOS checks THIS app's permissions, not the terminal's):
 //   open -W "~/Applications/Sales Coach Recorder.app" --args --list      who holds the mic / plays audio now
 //   open -W "~/Applications/Sales Coach Recorder.app" --args --test 15   record 15 s unconditionally
+//   ... --test 15 --mic "MacBook Pro Microphone"                          read that mic directly, not the call app's
+//   SALES_COACH_ROOT=<dir> <binary> --test 30 --mic-only --extra-app ffmpeg   follow ffmpeg's mic, outside ~/CallRecordings
+// Your side is the mic the call app records from (Core Audio's per-process device list), not the Mac's default
+// input, and a switch in the call app's settings mid-call starts a new mic segment on the new mic.
 // It never records without a call: it only starts while a call app holds the mic, stops 30 s after
 // the app lets go, and outside calendar meetings (.schedule.json, written by the coach) it also stops
 // once nobody else has spoken for 10 min.
@@ -22,7 +26,9 @@ import Foundation
 
 // MARK: - Config
 
-let rootDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("CallRecordings")
+// SALES_COACH_ROOT: a test run writes somewhere else, so the coach never takes it for a call.
+let rootDir = ProcessInfo.processInfo.environment["SALES_COACH_ROOT"].map { URL(fileURLWithPath: $0) }
+    ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("CallRecordings")
 let queueDir = rootDir.appendingPathComponent(".queue")
 let logFile = rootDir.appendingPathComponent("callrec.log")
 let pollInterval: TimeInterval = 1.0
@@ -31,6 +37,8 @@ let stopAfterSilence: TimeInterval = 30   // ...and release it this long before 
 let minKeepDuration: TimeInterval = 90    // shorter recordings (mic tests, voice notes) are deleted
 let scheduleFile = rootDir.appendingPathComponent(".schedule.json")
 var quietLimitOutsideMeetings: TimeInterval = 600  // stop when nobody else has spoken this long (--quiet-limit)
+var forcedMic: String?                    // --mic "<device name>": read that device directly, never follow the call app
+var micOnly = false                       // --mic-only: no system track (testing the mic from a terminal, where the tap can hang)
 let remoteSoundRMS: Float = 0.003         // call audio louder than this (~-50 dBFS) counts as someone talking
 let maxDuration: TimeInterval = 4 * 3600  // safety cap; a call still running starts a new recording
 // A phone call on speaker: no app on the Mac holds the mic, so this file is the call. Sales Coach's menu creates it
@@ -90,9 +98,9 @@ enum RecError: Error, CustomStringConvertible {
     }
 }
 
-func propertyAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
-                               mElement: kAudioObjectPropertyElementMain)
+func propertyAddress(_ selector: AudioObjectPropertySelector,
+                     scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
 }
 
 func readValue<T: FixedWidthInteger>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ initial: T) -> T? {
@@ -112,8 +120,9 @@ func readString(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector
     return ref.takeRetainedValue() as String
 }
 
-func readObjectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
-    var address = propertyAddress(selector)
+func readObjectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                    scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+    var address = propertyAddress(selector, scope: scope)
     var size: UInt32 = 0
     guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
     var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
@@ -172,6 +181,31 @@ func micHolders() -> [AudioProcess] {
 
 func isMeetingApp(_ process: AudioProcess) -> Bool {
     meetingApps.contains { process.bundleID.hasPrefix($0) || (!process.name.isEmpty && process.name == $0) }
+}
+
+func deviceName(_ device: AudioDeviceID) -> String {
+    readString(device, kAudioObjectPropertyName) ?? "device \(device)"
+}
+
+func defaultInputDevice() -> AudioDeviceID? {
+    let device = readValue(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0)) ?? 0
+    return device == 0 ? nil : device
+}
+
+/// The microphones these processes record from right now. A call app keeps its own mic choice, so this is not
+/// always the Mac's default input: AirPods that connect a few seconds into a call become the default, and if their
+/// mic is dead and you switch the call app back to the built-in mic, a recorder on the default input keeps the dead
+/// line for the rest of the call (your whole side of the transcript is noise).
+func inputDevices(of processes: [AudioProcess]) -> [AudioDeviceID] {
+    let devices = Set(readObjectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices))
+    var used: [AudioDeviceID] = []
+    for process in processes {
+        for device in readObjectList(process.object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput)
+        where devices.contains(device) && !used.contains(device) {
+            used.append(device)
+        }
+    }
+    return used
 }
 
 // MARK: - Writers
@@ -352,55 +386,134 @@ final class SystemTap {
     }
 }
 
-/// Your microphone (default input device) via AVAudioEngine.
+/// Your microphone, read straight from the device like the system tap: the default input, or a chosen device (the
+/// mic the call app records from, when that is not the default input).
 final class MicRecorder {
-    private var engine: AVAudioEngine?
     private var file: AVAudioFile?
-    private var observer: NSObjectProtocol?
     private let lock = NSLock()
     private(set) var peak: Float = 0
+    /// The device being recorded; nil while stopped.
+    private(set) var device: AudioDeviceID?
     var onConfigChange: (() -> Void)?
+    // The device's IOProc and the listeners that roll the segment when it changes or goes away.
+    private var chosen = AudioObjectID(kAudioObjectUnknown)
+    private var ioProc: AudioDeviceIOProcID?
+    private let queue = DispatchQueue(label: "callrec.mic", qos: .userInitiated)
+    private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var defaultListener: (AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)?
 
-    func start(writingTo url: URL) throws {
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw RecError.other("no microphone input (permission denied or no input device)")
-        }
-        file = try AVAudioFile(forWriting: url, settings: pcmFileSettings(format),
-                               commonFormat: .pcmFormatFloat32, interleaved: false)
-        peak = 0
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.lock.lock()
-            defer { self.lock.unlock() }
-            guard let file = self.file else { return }
-            do { try file.write(from: buffer) } catch { log("mic write failed: \(error)") }
-            self.peak = max(self.peak, bufferPeak(buffer))
-        }
-        // Default input changed (headset plugged in, AirPods connected): the engine stops,
-        // so the owner rolls to a new segment.
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                          object: engine, queue: .main) { [weak self] _ in
-            self?.onConfigChange?()
-        }
-        engine.prepare()
-        try engine.start()
-        self.engine = engine
-        log("mic: \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
+    func start(writingTo url: URL, device wanted: AudioDeviceID?) throws {
+        if let wanted { try startDevice(wanted, writingTo: url) } else { try startDefault(writingTo: url) }
     }
 
-    func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
+    /// The default input, straight from the device. AVAudioEngine can freeze the recorder: its inputNode may never
+    /// return after a Bluetooth mic changes (the main thread stuck reading the hardware format), so no stop rule
+    /// runs and the recording grows for hours. A new default input (headset plugged in, AirPods connected) rolls
+    /// to a new segment, as the engine's configuration change did.
+    private func startDefault(writingTo url: URL) throws {
+        guard let id = defaultInputDevice() else {
+            throw RecError.other("no microphone input (no default input device)")
+        }
+        try startDevice(id, writingTo: url)
+        var watched = propertyAddress(kAudioHardwarePropertyDefaultInputDevice)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.onConfigChange?() }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &watched, DispatchQueue.main, block) == noErr {
+            defaultListener = (watched, block)
+        }
+    }
+
+    /// An IOProc on the device itself: AVAudioEngine pointed at a chosen AirPods mic restarted itself every second
+    /// and recorded nothing.
+    private func startDevice(_ id: AudioDeviceID, writingTo url: URL) throws {
+        var address = propertyAddress(kAudioDevicePropertyStreamFormat, scope: kAudioObjectPropertyScopeInput)
+        var description = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &description)
+        guard status == noErr, description.mSampleRate > 0, description.mChannelsPerFrame > 0,
+              let format = AVAudioFormat(streamDescription: &description) else {
+            throw RecError.other("\(deviceName(id)) has no readable input format (OSStatus \(status))")
+        }
+        file = try AVAudioFile(forWriting: url, settings: pcmFileSettings(format),
+                               commonFormat: .pcmFormatFloat32, interleaved: format.isInterleaved)
+        peak = 0
+        status = AudioDeviceCreateIOProcIDWithBlock(&ioProc, id, queue) { [weak self] _, input, _, _, _ in
+            let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+            guard list.count > 0 else { return }
+            // One stream is the mic; a device with more input streams adds buffers the format does not describe.
+            let record = { (source: UnsafePointer<AudioBufferList>) in
+                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: source, deallocator: nil),
+                      buffer.frameLength > 0 else { return }
+                self?.write(buffer)
+            }
+            if format.isInterleaved {
+                var first = AudioBufferList(mNumberBuffers: 1, mBuffers: list[0])
+                withUnsafePointer(to: &first) { record($0) }
+            } else {
+                record(input)
+            }
+        }
+        guard status == noErr else {
+            closeAndForgetFile()
+            throw RecError.os("AudioDeviceCreateIOProcIDWithBlock (\(deviceName(id)))", status)
+        }
+        status = AudioDeviceStart(id, ioProc)
+        guard status == noErr else {
+            if let ioProc { AudioDeviceDestroyIOProcID(id, ioProc) }
+            ioProc = nil
+            closeAndForgetFile()
+            throw RecError.os("AudioDeviceStart (\(deviceName(id)))", status)
+        }
+        chosen = id
+        // Its format changes (AirPods switching to headset mode) or it goes away: the owner rolls to a new segment.
+        for (selector, scope) in [(kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput),
+                                  (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+                                  (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal)] {
+            var watched = propertyAddress(selector, scope: scope)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.onConfigChange?() }
+            if AudioObjectAddPropertyListenerBlock(id, &watched, DispatchQueue.main, block) == noErr {
+                listeners.append((watched, block))
+            }
+        }
+        device = id
+        log("mic: \(deviceName(id)), \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
+    }
+
+    private func write(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let file else { return }
+        do { try file.write(from: buffer) } catch { log("mic write failed: \(error)") }
+        peak = max(peak, bufferPeak(buffer))
+    }
+
+    private func closeAndForgetFile() {
         lock.lock()
         closeFile(file)
         file = nil
         lock.unlock()
+    }
+
+    func stop() {
+        if var listener = defaultListener {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &listener.0, DispatchQueue.main, listener.1)
+        }
+        defaultListener = nil
+        if chosen != kAudioObjectUnknown {
+            for (address, block) in listeners {
+                var address = address
+                AudioObjectRemovePropertyListenerBlock(chosen, &address, DispatchQueue.main, block)
+            }
+            listeners = []
+            if let ioProc {
+                AudioDeviceStop(chosen, ioProc)
+                AudioDeviceDestroyIOProcID(chosen, ioProc)
+            }
+            queue.sync {}   // a callback still running finishes before the file closes
+        }
+        ioProc = nil
+        chosen = AudioObjectID(kAudioObjectUnknown)
+        device = nil
+        closeAndForgetFile()
     }
 }
 
@@ -432,28 +545,37 @@ final class Recording {
         dir = rootDir.appendingPathComponent(folderStamp.string(from: now))
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         system.onFormatChange = { [weak self] in self?.rollSystem() }
-        mic.onConfigChange = { [weak self] in self?.rollMic() }
+        mic.onConfigChange = { [weak self] in
+            log("mic configuration changed, starting a new segment")
+            self?.rollMic()
+        }
     }
 
     var duration: TimeInterval { Date().timeIntervalSince(started) }
 
     func start() {
-        startSegment(track: "system")
-        startSegment(track: "mic")
+        if !micOnly { startSegment(track: "system") }
+        if !startSegment(track: "mic") {   // a mic still settling from a change just before the call: try again
+            micGeneration += 1
+            restartMic(generation: micGeneration, attempt: 1)
+        }
         writeMeta(status: "recording")
     }
 
-    private func startSegment(track: String) {
+    @discardableResult
+    private func startSegment(track: String) -> Bool {
         let index = segments.filter { ($0["track"] as? String) == track }.count + 1
         let name = "\(track)_\(index).caf"
         let url = dir.appendingPathComponent(name)
         do {
-            if track == "system" { try system.start(writingTo: url) } else { try mic.start(writingTo: url) }
+            if track == "system" { try system.start(writingTo: url) } else { try mic.start(writingTo: url, device: micTarget()) }
             segments.append(["track": track, "file": name, "offset": duration])
+            return true
         } catch {
             let message = "\(track) track not recording: \(error)"
             errors.append(message)
             log(message)
+            return false
         }
     }
 
@@ -465,15 +587,78 @@ final class Recording {
         writeMeta(status: "recording")
     }
 
+    private var micGeneration = 0
+    private var stopped = false
+
     private func rollMic() {
-        log("mic configuration changed, starting a new segment")
         micPeak = max(micPeak, mic.peak)
+        if let device = mic.device { lastMicDevice = device }
         mic.stop()
-        startSegment(track: "mic")
-        writeMeta(status: "recording")
+        micGeneration += 1
+        restartMic(generation: micGeneration, attempt: 0)
+    }
+
+    private var lastMicDevice: AudioDeviceID?
+    private var micMismatchPolls = 0
+
+    /// The mic to record: the one the call app records from (the one we were on if the app still uses it, else
+    /// the default input if the app uses that too), else the default input (nil). A phone call on speaker has no
+    /// call app on the Mac; --mic forces a device by name (testing).
+    private func micTarget() -> AudioDeviceID? {
+        if let forcedMic {
+            return readObjectList(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
+                .first { deviceName($0) == forcedMic }   // read directly even when it is the default (testing)
+        }
+        guard trigger != "phone" else { return nil }
+        let used = inputDevices(of: micHolders().filter(isMeetingApp))
+        let fallback = defaultInputDevice()
+        let target: AudioDeviceID?
+        if let lastMicDevice, used.contains(lastMicDevice) {
+            target = lastMicDevice
+        } else if let fallback, used.contains(fallback) {
+            target = fallback
+        } else {
+            target = used.first
+        }
+        return target == fallback ? nil : target   // the default input: followed by its own listener
+    }
+
+    /// Every poll: when the call app records from another mic than we do (switched in the call app's settings
+    /// mid-call, or never on the default), roll to a new segment on its mic. Two polls in a row, so the moment of
+    /// a switch (the app briefly on both mics, or on none) is not a roll.
+    func followCallMic(_ holders: [AudioProcess]) {
+        guard forcedMic == nil, trigger != "phone", !stopped, let current = mic.device else {
+            micMismatchPolls = 0
+            return
+        }
+        let used = inputDevices(of: holders)
+        guard !used.isEmpty, !used.contains(current) else {
+            micMismatchPolls = 0
+            return
+        }
+        micMismatchPolls += 1
+        guard micMismatchPolls >= 2 else { return }
+        micMismatchPolls = 0
+        log("call app records from \(used.map(deviceName).joined(separator: ", ")), not \(deviceName(current)): "
+            + "starting a new mic segment")
+        rollMic()
+    }
+
+    /// The new device a moment after the change (its format settles), a few tries; a newer change or the end of
+    /// the recording cancels it.
+    private func restartMic(generation: Int, attempt: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.5 : 1.0)) { [weak self] in
+            guard let self, !self.stopped, generation == self.micGeneration else { return }
+            if !self.startSegment(track: "mic") && attempt < 5 {
+                self.restartMic(generation: generation, attempt: attempt + 1)
+                return
+            }
+            self.writeMeta(status: "recording")
+        }
     }
 
     func stop() {
+        stopped = true
         systemPeak = max(systemPeak, system.peak)
         micPeak = max(micPeak, mic.peak)
         system.stop()
@@ -617,6 +802,7 @@ final class Controller {
         }
         if let recording {
             if !holders.isEmpty { lastMicUse = now }
+            recording.followCallMic(holders)
             if now.timeIntervalSince(scheduleReadAt) >= 30 {
                 schedule = Schedule.now()
                 scheduleReadAt = now
@@ -680,11 +866,18 @@ try? FileManager.default.createDirectory(at: queueDir, withIntermediateDirectori
 let arguments = CommandLine.arguments
 
 if arguments.contains("--list") {
+    log("default input: \(defaultInputDevice().map(deviceName) ?? "none")")
     for process in audioProcesses() where process.input || process.output {
+        let mics = process.input ? inputDevices(of: [process]).map(deviceName) : []
         log("\(process.input ? "MIC " : "    ")\(process.output ? "OUT " : "    ")pid \(process.pid) \(process.label)"
-            + (isMeetingApp(process) ? "  [call app]" : ""))
+            + (isMeetingApp(process) ? "  [call app]" : "") + (mics.isEmpty ? "" : "  from \(mics.joined(separator: ", "))"))
     }
     exit(0)
+}
+
+micOnly = arguments.contains("--mic-only")
+if let index = arguments.firstIndex(of: "--mic"), index + 1 < arguments.count {
+    forcedMic = arguments[index + 1]   // record this device by name (testing)
 }
 
 if let index = arguments.firstIndex(of: "--quiet-limit"), index + 1 < arguments.count,
@@ -704,7 +897,11 @@ if let index = arguments.firstIndex(of: "--test") {
     let recording = Recording(trigger: "test")
     log("test recording for \(Int(seconds)) s -> \(recording.dir.lastPathComponent)")
     recording.start()
+    let follow = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { _ in
+        recording.followCallMic(micHolders().filter(isMeetingApp))
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+        follow.invalidate()
         recording.stop()
         recording.writeMeta(status: "test", reason: "test")
         let peaks = recording.peaks
