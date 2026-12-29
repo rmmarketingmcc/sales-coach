@@ -53,6 +53,9 @@ HUD_FILE = ENGINE / "window.html"
 # A phone call on speaker: the recorder records while this file exists (recorder/main.swift); the window's
 # "Start telefonopkald" button and the Sales Coach menu create and delete it
 PHONE_FLAG = ROOT / ".phone_call"
+# A phone call on speaker records until you press Stop, so a forgotten Stop recorded for hours. With nobody
+# talking for this long, the coach stops it. Hold music counts as sound, so a call on hold keeps recording.
+PHONE_IDLE_S = 180
 PORT = int(os.environ.get("SALES_COACH_PORT", "8765"))
 VERSION = (ENGINE.parent / "VERSION").read_text().strip() if (ENGINE.parent / "VERSION").exists() else "dev"
 SETTINGS_FILE = DATA / "settings.json"
@@ -1216,6 +1219,13 @@ class Session:
         mic test never gets here, so it gets no window and no Claude."""
         return bool(self.ctx.get("event_id") or self.phone or self.replay or self.meter.seconds()[1] >= 3)
 
+    def _phone_idle(self) -> bool:
+        """A phone call on speaker with nobody talking for PHONE_IDLE_S (both voices are on the mic track)."""
+        n = PHONE_IDLE_S * 10
+        if not self.phone or self.replay or self.finished or not PHONE_FLAG.exists() or len(self.meter.me) < n:
+            return False
+        return not (self.meter.me[-n:].any() or self.meter.them[-n:].any())
+
     def note(self, msg: str) -> None:
         log(msg)
         with self.lock:
@@ -1301,6 +1311,10 @@ class Session:
                 pad = np.zeros(self.meter.i, bool)
                 self.meter.me, self.meter.them = pad.copy(), pad.copy()
             self.meter.update(self.mic, self.sys, upto)
+            idle = self._phone_idle()
+        if idle:
+            PHONE_FLAG.unlink(missing_ok=True)
+            self.note(f"Telefonopkaldet stoppede af sig selv: ingen har talt i {PHONE_IDLE_S // 60} min")
         if self.use_llm and self.plan and not self.finished and not self.cue_busy:
             new = self._unsent()
             since = (time.time() - self.last_cue_call) * (self.replay or {}).get("speed", 1)
