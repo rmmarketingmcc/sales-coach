@@ -17,7 +17,7 @@ When you hang up, you get:
 - **notes** with a summary, next steps, decisions and numbers, about a minute later
 - **your call history**, and a page that shows over the weeks whether you end on time, keep your talk share on target and avoid long monologues
 
-It works with Google Meet, Zoom, Teams, Slack, FaceTime and WhatsApp calls, and phone calls on speaker.
+It works with Google Meet, Zoom, Teams, Slack, FaceTime and WhatsApp calls, iPhone calls taken on the Mac, and phone calls on speaker.
 
 **Status: 0.2, early.** It runs every day on our own Macs, and friends are trying it. The plan is in [ROADMAP.md](ROADMAP.md).
 

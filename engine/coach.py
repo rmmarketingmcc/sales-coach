@@ -1140,7 +1140,10 @@ class Session:
         self.lock = threading.RLock()
         self.mic, self.sys = Track("mic"), Track("system")
         self.meter = TalkMeter()
-        self.phone = not replay and (read_meta(folder) or {}).get("trigger") == "phone"
+        trigger = "" if replay else str((read_meta(folder) or {}).get("trigger") or "")
+        self.phone = trigger == "phone"
+        # a phone call on speaker or an iPhone call taken on the Mac: no meeting chat to write the notice in
+        self.no_chat = self.phone or "avconferenced" in trigger
         self.meter.phone = self.phone
         # Muted in the meeting: nothing of yours is transcribed or counted. The Sales Coach app reads the meeting's
         # own mute button and posts each change (POST /mute); muted spans are silence on your track from MUTE_LAG
@@ -1748,8 +1751,8 @@ class Session:
                 "ai": self.ai_state, "prep_sources": ctx.get("prep_sources") or [], "notes": self.notes,
                 "replay": bool(self.replay), "pause": self.pause_stats(ps), "my_notes": self.my_notes,
                 "notice": None if self.notice or not load_settings().get("notice", True) or self.replay
-                          else {"text": notice_text(self.how != "off"), "chat": not self.phone,
-                                "auto": not self.phone and load_settings().get("notice_auto", True), "fail": self.notice_fail},
+                          else {"text": notice_text(self.how != "off"), "chat": not self.no_chat,
+                                "auto": not self.no_chat and load_settings().get("notice_auto", True), "fail": self.notice_fail},
             }
 
     def set_type(self, kind: str) -> None:
@@ -1978,7 +1981,8 @@ class Session:
 MEETING_APPS = ("com.google.chrome", "com.apple.safari", "com.apple.webkit", "company.thebrowser", "com.brave.browser",
                 "com.microsoft.edgemac", "org.mozilla.firefox", "com.vivaldi.vivaldi", "com.operasoftware.opera",
                 "us.zoom.xos", "com.microsoft.teams", "com.tinyspeck.slackmacgap", "com.apple.facetime",
-                "net.whatsapp.whatsapp", "desktop.whatsapp", "com.hnc.discord", "com.cisco.webex", "com.webex")
+                "net.whatsapp.whatsapp", "desktop.whatsapp", "com.hnc.discord", "com.cisco.webex", "com.webex",
+                "com.apple.avconferenced")   # an iPhone call taken on the Mac (recorder/main.swift)
 _ca = None
 
 

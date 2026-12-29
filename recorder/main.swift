@@ -59,7 +59,12 @@ var meetingApps = [
     "com.operasoftware.opera", "us.zoom.xos", "com.microsoft.teams", "com.tinyspeck.slackmacgap",
     "com.apple.facetime", "net.whatsapp.whatsapp", "desktop.whatsapp", "com.hnc.discord",
     "com.cisco.webex", "com.webex",
+    // An iPhone call taken on the Mac (Continuity) and FaceTime audio run in this system daemon, not in an app. It
+    // holds the mic only during such a call, so the call records by itself, with your mic and the call's audio as
+    // two tracks, and stops when you hang up: no "Start telefonopkald" to press, and no Stop to forget.
+    "com.apple.avconferenced",
 ]
+let iPhoneCallApp = "com.apple.avconferenced"
 // Kept out of the system-audio track: music during a call is only noise for the transcript.
 let excludedFromTap = ["com.spotify.client", "com.apple.music", "com.roli"]
 
@@ -869,6 +874,9 @@ final class Controller {
             return
         }
         if let recording {
+            // "Start telefonopkald" pressed out of habit while the iPhone call already records by itself: the flag
+            // would start a second, empty recording the moment this one ends.
+            if phone && recording.trigger.contains(iPhoneCallApp) { try? FileManager.default.removeItem(at: phoneFlag) }
             if !holders.isEmpty { lastMicUse = now }
             recording.followCallMic(holders)
             if now.timeIntervalSince(scheduleReadAt) >= 30 {
