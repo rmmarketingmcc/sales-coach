@@ -691,11 +691,15 @@ function dayPlanMini(list) {
       `<div>${esc(clock(c.start))} · ${esc(c.name || c.title)} <span class="ctype">${esc(typeName(c.type))}</span></div>`).join("")}</div>`;
 }
 
-function briefHtml(b) {
+// live: during the call "Hvis de siger" is in here too, so the answer is on screen when they raise a doubt or
+// criticise; before the call it has its own section in the call's prep
+function briefHtml(b, live) {
   if (!b) return "";
   const list = (xs) => xs && xs.length ? `<ul class="bl">${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   return `${b.who ? `<div class="lbl">${esc(b.who)}</div>` : ""}
     ${b.goal ? `<div class="say"><b>Mål:</b> ${esc(b.goal)}</div>` : ""}
+    ${live && (b.objections || []).length ? `<div class="bh">Hvis de siger</div><ul class="bl">${b.objections.map((o) =>
+      `<li><b>${esc(o.doubt)}</b><br>${esc(o.answer)}</li>`).join("")}</ul>` : ""}
     ${b.numbers && b.numbers.length ? `<div class="bh">Tal</div>${list(b.numbers)}` : ""}
     ${b.left_off && b.left_off.length ? `<div class="bh">Sidst</div>${list(b.left_off)}` : ""}
     ${b.history && b.history.length ? `<div class="bh">Indtil nu</div>${list(b.history)}` : ""}
@@ -1197,7 +1201,7 @@ function render(st) {
     ${st.notice ? `<section>${noticeHtml(st, 1)}</section>` : ""}
     <section><h2>Nu</h2><div class="cues">${cues}</div>${nextAsk(st)}</section>
     ${agreedHtml(st)}
-    ${st.brief ? `<section><details id="brief" ${(briefOpen ?? st.elapsed < 300) ? "open" : ""}><summary>Overblik</summary><div class="brief">${briefHtml(st.brief)}</div></details></section>` : ""}
+    ${st.brief ? `<section><details id="brief" ${(briefOpen ?? st.elapsed < 300) ? "open" : ""}><summary>Overblik</summary><div class="brief">${briefHtml(st.brief, true)}</div></details></section>` : ""}
     ${agendaHtml(st.items.filter((i) => i.kind === "agenda"))}
     ${notesHtml(st.my_notes, st.call_id, false)}
     <section><h2>Tjekliste</h2>${st.goal ? `<div class="say" style="margin-bottom:8px">${esc(st.goal)}</div>` : ""}${items}</section>

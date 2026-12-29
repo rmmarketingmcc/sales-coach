@@ -60,7 +60,11 @@ rather than guess:
 - goal: one line: where this call should land.
 - left_off: at most 3 lines: what was agreed, promised or sent on the last call (from LAST CALL WITH THEM first).
 - decide: at most 3 things to decide or confirm on this call.
-- objections: at most 3 doubts they are likely to raise, each with the answer from the sources.
+- objections: at most 3 doubts they are likely to raise, each with the answer from the sources. On a client \
+meeting these are first what they may criticise about the work (the pace, the results, something not done yet, a \
+promise not kept, what they pay for), read from the mail, the open questions and the last call. Each answer owns \
+what is true first, then the dated facts from the sources, then one next step with a day. Only where something \
+points to it; none otherwise.
 - numbers: at most 4 short lines with the numbers from the sources that matter for this meeting; never compute \
 or round new ones; empty when the sources have none.
 - dont_say: at most 3 things not to say or promise (unfinished work presented as done, a number nobody \
