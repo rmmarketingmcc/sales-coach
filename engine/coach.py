@@ -77,6 +77,9 @@ CUE_EVERY = 90                   # call seconds between new cues on a sales call
 CUE_EVERY_OTHER = 150            # ...on a client or team meeting, which wants a quiet assistant
 AGREED_FIRST = 240               # call seconds before the first look at what is agreed so far...
 AGREED_EVERY = 180               # ...and between looks
+AGREED_MAX = 60                  # lines kept: a 50-minute closing call agreed 30-40 things
+AGREED_LIVE_CAP = 24000          # chars of the latest transcript a live look reads (about the last 30 minutes)
+AGREED_MODEL = os.environ.get("SALES_COACH_AGREED_MODEL") or ai.CUE_MODEL   # the whole-call pass at hang-up
 RECAP_NUDGE_AT = 300             # seconds before the calendar end: sum up what is agreed
 HANGUP_S = 3                     # the call app let go of the mic this long ago = hung up
 MUTE_LAG = 3.0                   # s: the app reads the meeting's mute button every 2 s; a mute counts from this before
@@ -173,6 +176,8 @@ T = {
            "notes_ready": "Noter klar", "notes_after": "{title} ({s} sek. efter opkaldet)",
            "result": "Resultat", "std_this": "Standardspørgsmål, dette opkald", "next_steps": "Næste skridt",
            "ask_next": "Spørg næste gang", "coach": "Coach", "practise": "Øv", "vague": "vagt", "none": "ingen",
+           "agreed_groups": {"deliver": "Det laver du", "they_do": "Det gør de", "terms": "Pris og vilkår",
+                             "dates": "Datoer og opfølgning", "settled": "Mål og afklaret"},
            "goals": {"on_time": ("Slut til tiden", "slut senest 1 min efter kalenderens sluttid"),
                      "talk": ("Taletid i mål", "din andel af taletiden højst målet for mødetypen"),
                      "my_mono": ("Ingen lange monologer", "din længste tale under grænsen for mødetypen")},
@@ -201,6 +206,8 @@ T = {
            "notes_ready": "Notes ready", "notes_after": "{title} ({s} s after the call)",
            "result": "Result", "std_this": "Standard questions, this call", "next_steps": "Next steps",
            "ask_next": "Ask next time", "coach": "Coach", "practise": "Practise", "vague": "vague", "none": "none",
+           "agreed_groups": {"deliver": "You deliver", "they_do": "They do", "terms": "Price and terms",
+                             "dates": "Dates and follow-up", "settled": "Goals and settled"},
            "goals": {"on_time": ("End on time", "end no later than 1 min after the calendar end"),
                      "talk": ("Talk share on target", "your share of the talking at most the call type's target"),
                      "my_mono": ("No long monologues", "your longest stretch under the call type's limit")},
@@ -560,8 +567,8 @@ def how_ai() -> str:
     return ai.backend(load_settings().get("ai") or "auto")
 
 
-def ask_json(system: str, user: str, schema: dict) -> dict:
-    return ai.ask_json(system, user, schema, how_ai())
+def ask_json(system: str, user: str, schema: dict, **kw) -> dict:
+    return ai.ask_json(system, user, schema, how_ai(), **kw)
 
 
 def feedback_block(limit: int = 8) -> str:
@@ -985,17 +992,74 @@ NO_WHEN = re.compile(r"|-+|ikke (sat|aftalt|nævnt|angivet)[^,]*|ukendt|ingen( d
 
 
 def agreed_list(out: dict) -> list[dict]:
-    """The model's "agreed" list, cleaned: [{who, what, when}], at most 8."""
-    rows = []
+    """The model's "agreed" list, cleaned: [{group, who, what, when, at}], grouped in P.AGREED_GROUPS order (the
+    model's order within a group), repeats dropped, at most AGREED_MAX."""
+    rows, seen = [], set()
     for x in (out or {}).get("agreed") or []:
         x = x if isinstance(x, dict) else {}
         what = " ".join(str(x.get("what") or "").split())
-        when = " ".join(str(x.get("when") or "").split())[:40]
+        when = " ".join(str(x.get("when") or "").split())[:60]
         if NO_WHEN.fullmatch(when):
             when = ""
-        if what:
-            rows.append({"who": str(x.get("who") or ""), "what": what[:140], "when": when})
-    return rows[:8]
+        who = str(x.get("who") or "")
+        group = str(x.get("group") or "")
+        if group not in P.AGREED_GROUPS:
+            group = {"me": "deliver", "them": "they_do"}.get(who, "settled")
+        at = str(x.get("at") or "").strip()
+        key = re.sub(r"\W+", " ", what.lower()).strip()
+        if what and key not in seen:
+            seen.add(key)
+            rows.append({"group": group, "who": who, "what": what[:260], "when": when,
+                         "at": at if re.fullmatch(r"\d{1,3}:\d\d(:\d\d)?", at) else ""})
+    rows = rows[:AGREED_MAX]          # past the cap, the model's own last lines go, not a whole group
+    rows.sort(key=lambda r: P.AGREED_GROUPS.index(r["group"]))
+    return rows
+
+
+def agreed_lines(rows: list[dict]) -> str:
+    """The list as text for a prompt: one '- [group] who: what (when)' line each."""
+    return "\n".join("- " + (f"[{a['group']}] " if a.get("group") else "") + f"{a.get('who')}: {a.get('what')}"
+                     + (f" ({a['when']})" if a.get("when") else "") for a in rows or [])
+
+
+def call_day(when: datetime | None = None) -> str:
+    """'Thursday 2026-11-19' in local time, for working "on Monday" out to a date."""
+    return f"{(when or datetime.now(LOCAL_TZ)).astimezone(LOCAL_TZ):%A %Y-%m-%d}"
+
+
+def agreed_whole_call(text: str, title: str, me: str, who: str, live: list[dict] | None = None, day: str = "") -> list[dict]:
+    """Everything agreed on a finished call, from its whole transcript (the hang-up pass)."""
+    user = (f"Call: {title}, {me} with {who}, on {day or call_day()}.\n"
+            f"The live coach's list during the call (it read only the latest part each time; keep what holds, add "
+            f"everything it missed):\n{agreed_lines(live or []) or '- nothing'}\n\nTHE WHOLE TRANSCRIPT:\n{text}")
+    return agreed_list(ask_json(_fill(P.AGREED_WHOLE_SYSTEM), user, P.AGREED_SCHEMA, model=AGREED_MODEL, max_tokens=8000))
+
+
+def debrief_md(title: str, debrief: dict, std: list[dict], agreed: list[dict] | None = None) -> str:
+    """debrief.md in the call's folder. Its next steps are everything agreed on the call, grouped, when the list is
+    there (three next steps missed most of a closing call); else the debrief's own next_steps."""
+    t = tr()
+    short = {q["id"]: q["short"] for q in std}
+    md = [f"# {t['result']}: {title}", "", debrief.get("verdict", ""), ""]
+    if std:
+        md += [f"## {t['std_this']}"] + ([f"- {short.get(a['id'], a['id'])}: {a['answer']}"
+                                          + (f" ({t['vague']})" if a.get("status") == "vague" else "")
+                                          for a in debrief.get("answers") or []] or [f"- {t['none']}"]) + [""]
+    md += [f"## {t['next_steps']}"] + (agreed_md(agreed) if agreed else [f"- {s}" for s in debrief.get("next_steps") or []])
+    md += ["", f"## {t['ask_next']}"] + [f"- {next((q['da'] for q in std if q['id'] == i), i)}" for i in debrief.get("ask_next") or []]
+    md += ["", f"## {t['coach']}"] + [f"- {m['at']}: \"{m['say']}\" ({m['expert']})" for m in debrief.get("moments") or []]
+    md += ["", f"{t['practise']}: " + debrief.get("practise", "")]
+    return "\n".join(md) + "\n"
+
+
+def agreed_md(rows: list[dict]) -> list[str]:
+    """Markdown lines, grouped under their labels (debrief.md)."""
+    labels, out = tr()["agreed_groups"], []
+    for g in P.AGREED_GROUPS:
+        xs = [a for a in rows or [] if a.get("group") == g]
+        if xs:
+            out += [f"**{labels[g]}**"] + [f"- {a['what']}" + (f" ({a['when']})" if a.get("when") else "") for a in xs]
+    return out
 
 
 def calendar_clashes(start: datetime, end: datetime) -> list[str]:
@@ -1376,17 +1440,16 @@ class Session:
     def _agreed_check(self) -> None:
         try:
             with self.lock:
-                text = self._transcript_text(cap=12000)
+                text = self._transcript_text(cap=AGREED_LIVE_CAP)
                 title, who = self.ctx.get("title"), self._name("them")
                 # a long call only fits its last part: the list so far carries what was agreed before that
-                before = "\n".join(f"- {a['who']}: {a['what']}" + (f" ({a['when']})" if a.get("when") else "")
-                                   for a in self.agreed)
+                before = agreed_lines(self.agreed)
             if not text:
                 return
-            out = ask_json(_fill(P.AGREED_SYSTEM), f"Call: {title}, {self.me} with {who}.\n"
+            out = ask_json(_fill(P.AGREED_SYSTEM), f"Call: {title}, {self.me} with {who}, on {call_day(self.started)}.\n"
                            f"AGREED SO FAR, from earlier in the call (keep each one in your list unless the transcript "
                            f"below changes or cancels it):\n{before or '- nothing yet'}\n\nTRANSCRIPT, THE LATEST PART:\n{text}",
-                           P.AGREED_SCHEMA)
+                           P.AGREED_SCHEMA, max_tokens=5000)
             rows = agreed_list(out)
             with self.lock:
                 self.agreed = rows
@@ -1725,7 +1788,12 @@ class Session:
             "planned_min": self.ctx.get("planned_min"), "emails": self.ctx.get("emails") or [],
             "attendees": self.ctx.get("attendees") or [], "version": VERSION, "notice": self.notice,
             "pause": snap.get("pause"), "pauses": self.pauses(), "my_notes": self.my_notes,
+            # what was agreed: the live list now, the whole-call pass replaces it within a minute (_final_agreed)
+            "agreed": list(self.agreed), "agreed_source": "live" if self.agreed else "",
         }
+        whole = self.use_llm and len(self.lines) >= 6 and (alive or self.replay)
+        if whole:
+            summary["agreed_status"] = "writing"
         if not self.replay and alive:
             try:
                 (self.folder / "copilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
@@ -1738,6 +1806,8 @@ class Session:
             summary["notes_status"] = "writing"
             self.notes_thread = threading.Thread(target=self._write_notes, args=(summary, time.time()), daemon=True)
             self.notes_thread.start()
+        if whole:
+            threading.Thread(target=self._final_agreed, args=(summary, time.time()), daemon=True).start()
         if self.use_llm and self.plan and len(self.lines) >= 6 and (alive or self.replay):
             summary["debrief_status"] = "writing"
             threading.Thread(target=self._debrief, args=(summary, snap, time.time()), daemon=True).start()
@@ -1795,18 +1865,10 @@ class Session:
             summary.update({"debrief": debrief, "debrief_status": "ready" if debrief else "none", "debrief_after_s": took})
             log(f"debrief ready {took} s after hang-up: {debrief.get('verdict', '')[:120]}")
             if not self.replay and self.folder.exists():
-                short = {q["id"]: q["short"] for q in std}
-                md = [f"# {t['result']}: {self.ctx['title']}", "", debrief.get("verdict", ""), ""]
-                if std:
-                    md += [f"## {t['std_this']}"] + ([f"- {short.get(a['id'], a['id'])}: {a['answer']}"
-                                                      + (f" ({t['vague']})" if a.get("status") == "vague" else "")
-                                                      for a in debrief.get("answers") or []] or [f"- {t['none']}"]) + [""]
-                md += [f"## {t['next_steps']}"] + [f"- {s}" for s in debrief.get("next_steps") or []]
-                md += ["", f"## {t['ask_next']}"] + [f"- {next((q['da'] for q in std if q['id'] == i), i)}" for i in debrief.get("ask_next") or []]
-                md += ["", f"## {t['coach']}"] + [f"- {m['at']}: \"{m['say']}\" ({m['expert']})" for m in debrief.get("moments") or []]
-                md += ["", f"{t['practise']}: " + debrief.get("practise", "")]
-                (self.folder / "debrief.md").write_text("\n".join(md) + "\n")
-                (self.folder / "copilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
+                with self.lock:   # the whole-call agreed pass writes these too
+                    agreed = summary.get("agreed") if summary.get("agreed_source") == "whole call" else None
+                    (self.folder / "debrief.md").write_text(debrief_md(self.ctx["title"], debrief, std, agreed))
+                    (self.folder / "copilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
         except Exception as e:  # noqa: BLE001
             summary["debrief_status"] = f"failed: {str(e)[:120]}"
             log(f"debrief failed: {e}")
@@ -1814,6 +1876,42 @@ class Session:
             if self.claude:
                 self.claude.close()
                 self.claude = None
+
+    def _final_agreed(self, summary: dict, hung_up: float) -> None:
+        """Everything agreed, from the whole call, about a minute after hang-up. The live list read only the
+        latest part of the call each time; this reads it top to bottom, and replaces copilot.json's "agreed" (the
+        window's "Aftalt") and debrief.md's next steps."""
+        try:
+            if self.transcriber:
+                self.transcriber.join(timeout=60)   # the last sentences, locked in
+            with self.lock:
+                text = whole_call_text(self._transcript_text(cap=10 ** 9))
+                live = list(self.agreed)
+            rows = agreed_whole_call(text, self.ctx.get("title") or "", self.me, self._name("them"), live,
+                                     day=call_day(self.started))
+            took = round(time.time() - hung_up)
+            if not rows and live:
+                summary["agreed_status"] = "none: the whole-call pass found nothing, the live list stays"
+                return
+            with self.lock:
+                self.agreed = rows
+                summary.update(agreed=rows, agreed_source="whole call", agreed_status="ready", agreed_after_s=took)
+            log(f"agreed ready {took} s after hang-up: {len(rows)} lines from the whole call (live had {len(live)})")
+            if not self.replay and self.folder.exists() and summary.get("debrief"):
+                with self.lock:
+                    (self.folder / "debrief.md").write_text(debrief_md(self.ctx["title"], summary["debrief"],
+                                                                       self.ctx.get("std") or [], rows))
+        except Exception as e:  # noqa: BLE001 - the live list stays
+            summary["agreed_status"] = f"failed: {str(e)[:120]}"
+            log(f"agreed (whole call) failed: {e}")
+        finally:
+            # saved with the outcome, or after a restart the window says it is reading the call for good
+            if not self.replay and (self.folder / "copilot.json").exists():
+                try:
+                    with self.lock:
+                        (self.folder / "copilot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str))
+                except (OSError, RuntimeError, TypeError) as e:
+                    log(f"copilot.json not updated after the agreed pass: {e}")
 
     def _write_notes(self, summary: dict, hung_up: float) -> None:
         """Notes about a minute after hang-up: transcript.md with a summary, next steps, decisions and asks on

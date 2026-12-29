@@ -84,6 +84,9 @@
   .cc .nudge, .mini .m-nudge { background: var(--warn-soft); border: 1px solid var(--warn); color: var(--warn-ink); border-radius: 8px;
     padding: 6px 9px; font-weight: 600; margin-bottom: 6px; }
   .mini .m-nudge { font-weight: 400; font-size: 13px; margin-bottom: 0; }
+  /* what is agreed, grouped: what you deliver, what they do, price and terms, dates, goals */
+  .cc .agh { font-weight: 600; font-size: 12px; color: var(--ink); margin-top: 6px; }
+  .cc .agh:first-of-type { margin-top: 0; }
   .cc .cue .src, .cc .debrief .src { display: inline-block; margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--brand-ink); }
   .cc .next { display: grid; gap: 4px; margin-top: 8px; }
   .cc .next .nx { font-size: 13.5px; font-weight: 600; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
@@ -519,14 +522,33 @@ function itemCount(items) {
 }
 
 // What is agreed so far, live (the coach looks every 3 minutes), and 5 minutes before the calendar end a nudge
-// to sum it up before you hang up
+// to sum it up before you hang up. Every agreement, grouped; after the call the list from the whole call.
 const WHO_DA = {me: "Dig", them: "Dem", both: "Begge"};
+const AG_GROUPS = ["deliver", "they_do", "terms", "dates", "settled"];   // prompts.AGREED_GROUPS
+const AG_LABEL = {deliver: "Det laver du", they_do: "Det gør de", terms: "Pris og vilkår", dates: "Datoer og opfølgning", settled: "Mål og afklaret"};
+const AG_WHO = {deliver: "me", they_do: "them"};   // the group says who: the name only when it is someone else
+function agreedRows(ag) {
+  const xs = (ag || []).filter((a) => a && typeof a === "object" && a.what);
+  if (!xs.length) return "";
+  const item = (a) => `<li>${a.who && AG_WHO[a.group] !== a.who ? `<b>${esc(WHO_DA[a.who] || a.who)}:</b> ` : ""}${esc(a.what)}${a.when ? ` <span class="sub">(${esc(a.when)})</span>` : ""}</li>`;
+  const rest = xs.filter((a) => !AG_GROUPS.includes(a.group));   // a list from before the groups
+  return AG_GROUPS.filter((g) => xs.some((a) => a.group === g))
+    .map((g) => `<div class="agh">${AG_LABEL[g]}</div><ul class="bl">${xs.filter((a) => a.group === g).map(item).join("")}</ul>`).join("")
+    + (rest.length ? `<ul class="bl">${rest.map((a) => item({...a, group: ""})).join("")}</ul>` : "");
+}
 function agreedHtml(st) {
-  const ag = st.agreed || [];
-  if (!ag.length) return "";
-  const rows = ag.map((a) => `<li><b>${esc(WHO_DA[a.who] || a.who)}:</b> ${esc(a.what)}${a.when ? ` <span class="sub">(${esc(a.when)})</span>` : ""}</li>`).join("");
+  const rows = agreedRows(st.agreed);
+  if (!rows) return "";
   return `<section class="agreed"><h2>Aftalt indtil nu</h2>${st.recap_nudge ? `<div class="nudge">Inden I slutter: opsummér, hvad I har aftalt</div>` : ""}
-    <ul class="bl">${rows}</ul></section>`;
+    ${rows}</section>`;
+}
+// After the call: everything agreed, read from the whole call about a minute after you hang up
+function agreedAfterHtml(l) {
+  if (!l) return "";
+  const reading = l.agreed_status === "writing" && Date.now() - Date.parse(l.ended_at || 0) < 10 * 60000;
+  const rows = agreedRows(l.agreed);
+  if (!rows && !reading) return "";
+  return `<section class="agreed"><h2>Aftalt</h2>${rows}${reading ? `<div class="sub" style="margin-top:4px">Coachen læser hele opkaldet igennem for aftaler...</div>` : ""}</section>`;
 }
 
 function cueHtml(c, p) {
@@ -586,7 +608,7 @@ function debriefHtml(l, short) {
     <div class="lbl">${esc(d.verdict)}</div>
     ${grid}
     ${book}
-    ${(d.next_steps || []).length ? `<div class="bh">Næste skridt</div><ul class="bl">${d.next_steps.slice(0, 3).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+    ${(d.next_steps || []).length && !agreedRows(l.agreed) ? `<div class="bh">Næste skridt</div><ul class="bl">${d.next_steps.slice(0, 3).map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
     ${askNext.length ? `<div class="bh">Spørg næste gang</div><ul class="bl">${askNext.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
     ${deeper.length ? `<div class="bh">Delvist besvaret, grav dybere</div><ul class="bl">${deeper.map((i) =>
       `<li><b>${esc(i.label)}</b>${i.missing ? `<span class="miss" style="display:inline;margin-left:6px">mangler ${esc(i.missing)}</span>` : ""}</li>`).join("")}</ul>` : ""}
@@ -1097,7 +1119,7 @@ function callHtml() {
       <div class="sub">${esc(dayLabel(c.started))} · ${esc(atTime(c.started))}${c.type_label ? ` · ${esc(c.type_label)}` : ""}${c.duration_s ? ` · ${Math.max(1, Math.round(c.duration_s / 60))} min` : ""}${c.demo ? " · øvesamtale" : ""}</div>
       <div class="share" style="margin-top:6px"><span class="big ${shareClass(c.share, t)}" style="font-size:30px">${c.share ?? "?"}%</span>
         <span class="sub">du talte${t ? ` (mål ${t[0]}-${t[1]}%)` : ""}<br>længst: dig ${mmss(c.my_longest_s)}, dem ${mmss(c.their_longest_s)}</span></div></section>
-    ${c.coached ? debriefHtml(c) + feedbackBox(c)
+    ${c.coached ? debriefHtml(c) + agreedAfterHtml(c) + feedbackBox(c)
       : `<section><div class="empty">Coachen var ikke med på dette opkald, så der er ingen vurdering. Taletiden er fra optagelsen, noterne fra transskriptionen.</div></section>`}
     ${notesHtml(c.my_notes, c.id)}
     ${c.notes ? `<section class="notes"><h2>Noter</h2>${md(c.notes)}</section>` : ""}

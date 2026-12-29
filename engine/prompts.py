@@ -273,20 +273,55 @@ SUMMARY_SCHEMA = {"type": "object", "additionalProperties": False, "required": [
 
 # "Aftalt indtil nu": what is agreed so far, checked every few minutes during the call, so the window can show it
 # and nudge you to sum it up before the end.
+# What is agreed, with the same rules live (every few minutes, on the latest part of the call) and once on the whole
+# call at hang-up. A list capped at 8 short lines, "the most important first", missed most of a closing call: a fixed
+# price with a minimum, the scope item by item, a credit note with its condition, six accesses, the start and a
+# follow-up came out as 4-7 vague lines.
+AGREED_GROUPS = ("deliver", "they_do", "terms", "dates", "settled")
+AGREED_RULES = """"agreed": EVERY agreement on the call, both sides, the whole list each time (not only what is new). \
+Completeness beats brevity: one line per concrete point, never one line that bundles several (access to three \
+systems is three lines; a fix with three named parts is three lines).
+What counts as agreed:
+- An offer, plan or scope {me} laid out that the other side accepted (a yes, "that sounds like a good plan", or \
+simply going on to the next step): EVERY part of it, each its own line: each piece of work as described, with what \
+it covers and the form it comes in.
+- Money and terms: the price as said (with "minimum" when it was said), how it is billed (fixed price or by the \
+hour, one-off or monthly, binding or not), when the work starts (e.g. once the invoice is paid), every guarantee \
+or discount with its exact condition, and what was left for later and on what condition.
+- What they do: every setup, every access to give (one line per system), files to send, a call with a supplier, \
+a message they will send.
+- Dates and follow-ups: the start, every deadline, each follow-up, the next meeting.
+- Goals both sides named as the target, and points settled on the call: something they already fixed (write it \
+as done), a question answered for good.
+Not agreed: an idea nobody took up, a wish, something only explained, something taken back later in the call.
+Fields: group (deliver = what {me} delivers; they_do = what the other side does; terms = price, billing, \
+guarantee and terms; dates = start, deadlines, follow-ups, the next meeting; settled = shared goals and points \
+settled or already done); who ("me" for {me}, "them" for the other side, "both" for both); what (concrete: keep \
+every number, name, system and condition as said, max 25 words, and leave the name out: "Sends the invitation", \
+not "Anna sends the invitation"); when (the day or time said, with the date worked out from the call's date when \
+the message gives it, else ""); at (mm:ss in the transcript where it was said, else ""). {line} The transcript is \
+speech-to-text: write what was meant, never copy a misheard word. Empty when nothing is agreed yet."""
+
 AGREED_SYSTEM = """You follow a live call for {me} and keep the list of what is agreed so far. Lines come from \
 speech-to-text, tagged with the speaker, known exactly from the audio track; speech-to-text mangles some words, so \
-read them phonetically. {line}
+read them phonetically.
 
-Return "agreed": everything agreed so far on this call, both sides, the whole list each time (not only what is \
-new): who does what, and by when if a day or time was said ("when", else ""). Short, at most 12 words each, at \
-most 8, the most important first. Only real agreements and promises, not ideas, wishes or things that were only \
-discussed. "who": "me" for {me}, "them" for the other side, "both" for both; "what" then leaves the name out \
-("Sends the invitation", not "Anna sends the invitation"). Empty when nothing is agreed yet."""
+Return """ + AGREED_RULES
+
+AGREED_WHOLE_SYSTEM = """You read the WHOLE transcript of a finished call between {me} and the other side \
+(speech-to-text, tagged with the speaker). Return what was agreed, for the notes after the call. Read it top to \
+bottom: agreements made early still stand unless taken back later; the summing-up at the end is never the whole \
+list.
+
+Return """ + AGREED_RULES
 
 AGREED_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["agreed"], "properties": {
-    "agreed": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["who", "what", "when"],
-                                          "properties": {"who": {"type": "string", "enum": ["me", "them", "both"]},
-                                                         "what": {"type": "string"}, "when": {"type": "string"}}}}}}
+    "agreed": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                          "required": ["group", "who", "what", "when", "at"],
+                                          "properties": {"group": {"type": "string", "enum": list(AGREED_GROUPS)},
+                                                         "who": {"type": "string", "enum": ["me", "them", "both"]},
+                                                         "what": {"type": "string"}, "when": {"type": "string"},
+                                                         "at": {"type": "string"}}}}}}
 
 # Rules that hold on any call (sales research, e.g. Gong's talk-ratio studies); add-ons add their own.
 RULES = [
