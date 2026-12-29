@@ -625,6 +625,18 @@ def call_kind_note(kind: str) -> str:
             "short questions or topics for next time, as text.")
 
 
+WHOLE_CALL_CAP = 120000   # chars of transcript for a debrief: a 72 min call is about 95k
+
+
+def whole_call_text(text: str, cap: int = WHOLE_CALL_CAP) -> str:
+    """The whole call for a debrief; past the cap its start and its end, where the asks and the next step are
+    (a cap of the last 30k chars read only the last ~20 minutes of a long call)."""
+    if len(text) <= cap:
+        return text
+    head = cap // 3
+    return text[:head] + "\n[...]\n" + text[-(cap - head):]
+
+
 def tidy_debrief(debrief: dict, plan_items: list[dict], std: list[dict]) -> dict:
     """Answers only to standard questions that exist (with none, the model filled in checklist numbers);
     ask_next as checklist numbers -> that item's line."""
@@ -1094,6 +1106,7 @@ class Session:
         self.item_notes: dict[str, dict] = {}        # per checklist id: what they said, and what is still missing
         self.claude: ai.Conversation | None = None
         self.claude_turns = 0
+        self.claude_whole = False   # the cue conversation has heard the call from its first line (see _debrief)
         self.cue_busy = False
         self.partial: dict[str, dict] = {}           # the grey live text per side
         self.partials_shown = 0
@@ -1489,7 +1502,9 @@ class Session:
         fresh = self.claude is None
         if fresh:
             ag = "\n".join(f"{i}. {n} ({m} min)" for i, (n, m) in enumerate(agenda)) or "no agenda"
-            recap = self._transcript_text(cap=6000 if self.claude_turns else 14000)
+            cap = 6000 if self.claude_turns else 14000
+            recap = self._transcript_text(cap=cap)
+            whole = len(self._transcript_text(cap=10 ** 9)) <= cap
             user = (f"Call: {self.ctx['title']} ({type_label(self.ctx['type'])})\nGoal: {plan.get('goal', '')}\n\n"
                     f"AGENDA:\n{ag}\n\n{clock}\n\nTRANSCRIPT {'SO FAR' if not self.claude_turns else 'OF THE LAST MINUTES'}:\n{recap}")
         else:
@@ -1500,6 +1515,7 @@ class Session:
                                               + feedback_block(), P.CUE_SCHEMA, self.how, DATA,
                                               effort=os.environ.get("SALES_COACH_CUE_EFFORT") or None)
                 self.claude_turns = 0
+                self.claude_whole = whole
             t = time.time()
             out = self.claude.ask(user)
             took = time.time() - t
@@ -1731,9 +1747,10 @@ class Session:
         return summary
 
     def _debrief(self, summary: dict, snap: dict, hung_up: float) -> None:
-        """The coach's verdict within ~10 s of hang-up. Asked in the call's own conversation, which has heard
-        everything, so only the last lines and the numbers go in; a fresh call with the whole transcript when
-        there is none."""
+        """The coach's verdict within ~10 s of hang-up. Asked in the call's own conversation when it has heard the
+        call from its first line, so only the last lines and the numbers go in; otherwise a fresh call with the
+        whole transcript. A conversation renewed after CUE_SESSION_TURNS holds only the last minutes plus the
+        plan, and graded a long call on a planned topic nobody raised."""
         t = tr()
         try:
             if self.transcriber:
@@ -1761,7 +1778,7 @@ class Session:
             stats += bank + f"\n\nTODAY: {now:%A %Y-%m-%d}, {now:%H:%M} local time." + call_kind_note(self.ctx["type"])
             msg = f"THE CALL HAS ENDED. {stats}\n\nLAST LINES:\n{lines or '(none)'}\n\nFill debrief now."
             out = None
-            if self.claude:
+            if self.claude and self.claude_whole:
                 try:
                     out = self.claude.ask(msg, timeout=40)
                 except Exception as e:  # noqa: BLE001
@@ -1769,7 +1786,7 @@ class Session:
             if not out or not out.get("debrief"):
                 out = ask_json(_fill(P.CUE_SYSTEM) + playbook_text(self.playbook) + extra_rules("cues") + feedback_block(),
                                f"Call: {self.ctx['title']} ({type_label(self.ctx['type'])})\nGoal: {(self.plan or {}).get('goal', '')}"
-                               f"\n\nTRANSCRIPT:\n{self._transcript_text(30000)}\n\nTHE CALL HAS ENDED. {stats}\n\nFill debrief now.",
+                               f"\n\nTRANSCRIPT:\n{whole_call_text(self._transcript_text(cap=10 ** 9))}\n\nTHE CALL HAS ENDED. {stats}\n\nFill debrief now.",
                                P.CUE_SCHEMA)
             debrief = tidy_debrief(out.get("debrief") or {}, (self.plan or {}).get("items") or [], std)
             if (debrief.get("booking") or {}).get("agreed"):

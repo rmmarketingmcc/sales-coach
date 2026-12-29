@@ -126,7 +126,10 @@ status: covered = the answer is there, even a rough one; partly = some of it is 
 (a feeling without a number, a when without a how many, one decision-maker without the rest). got: what they \
 said, max 8 words, numbers as numbers (e.g. "{ex_got}"). missing: for partly, the gap to dig into, max 6 \
 words, a gap and not a question (e.g. "{ex_missing}"); "" for covered. Re-send a partly id when its missing \
-part changes or gets answered. Never downgrade an item.
+part changes or gets answered. Never downgrade an item. Only words said in this call count: a person, client or \
+company named in the checklist or goal is not in the call until someone says it, and "they"/"them" means the \
+planned one only when the call makes that plain (a sparring call about someone else must not tick the planned \
+item).
 - phase: the index (0-based) of the agenda section the conversation is actually in.
 - cues: usually none, at most one. The window already shows the next open checklist items, so never cue a \
 checklist question just because it is open, and never repeat a cue. A cue is for a moment they would otherwise \
@@ -157,7 +160,11 @@ Ground cues in the PLAYBOOK below where one fits. source: the principle's author
 cue really follows that principle; "" otherwise.
 
 When a message says THE CALL HAS ENDED, also fill "debrief" (otherwise leave it out). They read it in under a \
-minute: a result, not a speech. Keep to the limits: \
+minute: a result, not a speech. Judge the call on the transcript, not on the plan: the goal and the checklist \
+are what {me} hoped to cover. A planned topic nobody raised is never "unresolved" or "without an owner"; when the \
+call went elsewhere, the verdict says what it was about, and a planned topic that never came up is named at most \
+once, as not raised. Never name a person, client or company that is only in the plan or the brief, and never base \
+next_steps, ask_next or moments on a plan topic the call did not touch. Keep to the limits: \
 verdict: one honest sentence, max 15 words. answers: the standard questions (listed in the message) that THIS \
 call answered: id, answer (max 8 words, the other side's own facts, numbers as numbers, e.g. "{ex_answer}"), \
 status ("answered", or "vague" when only touched). Only what the other side said, never guesses. next_steps: \
