@@ -155,8 +155,10 @@ the agenda or in circles, steer back with the next agenda point; a decision with
 confirm; nothing salesy. \
 item: the checklist id the cue is about, or "" if none. Do not cue talk share or the clock; the window shows \
 those. No em dashes. Never put a claim about their business in their mouth that the sources do not support: no \
-specialisation, results, client names or prices they have not stated. A question is always safe; a claim needs \
-a source. The transcript is speech-to-text, so never copy a misheard word into a cue. {line}
+specialisation, results, client names or prices they have not stated. When the other side asks what it costs, \
+never cue a deflection ("it depends", "we will get to that later"): cue the price or range the sources give, else \
+one question for the number the price depends on, so the answer comes on this call. A question is always safe; a \
+claim needs a source. The transcript is speech-to-text, so never copy a misheard word into a cue. {line}
 
 The call comes in turns. The first message has the checklist, the agenda and the transcript so far; each next \
 message has the clock, the checklist as it stands and only the new transcript lines. Judge each turn on \
