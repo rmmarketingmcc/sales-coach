@@ -872,6 +872,26 @@ def upcoming(now: datetime | None = None) -> dict | None:
             "agenda": (load_agendas().get(k) or {}).get("points") or []}
 
 
+def _link_key(link: str) -> str:
+    """A meeting link without scheme, query and trailing slash, so the menu's copy matches the invite's."""
+    return re.sub(r"^[a-z]+://", "", (link or "").strip().lower()).split("?")[0].split("#")[0].rstrip("/")
+
+
+def joined_by_hand(link: str) -> str | None:
+    """A meeting joined from the menu bar's list: join_tick never opens its link a second time, and a meeting at
+    the same time is let go. The prepared call's key, or None when the link is no prepared call's."""
+    want = _link_key(link)
+    key = next((k for k, v in PREP.items() if want and _link_key((v.get("ctx") or {}).get("meet") or "") == want), None)
+    if not key:
+        log("joined from the menu bar, not a prepared call")
+        return None
+    if (JOINED.get(key) or {}).get("how") != "attended":
+        _mark_joined(key, "opened")
+    let_go_rivals(key, "joined from the menu bar")
+    log(f"joined from the menu bar: {PREP[key]['title']}")
+    return key
+
+
 def join_tick(app: "App", settings: dict) -> None:
     """Open the next meeting's link JOIN_BEFORE before it starts, once. Never over a call you are on (it opens
     when that call ends) and never while you are away from the Mac, up to JOIN_LATE after the start. The
@@ -2029,6 +2049,9 @@ def make_handler(app: App):
             if self.path.startswith("/type"):
                 if app.session:
                     app.session.set_type(body.get("type", ""))
+                self._json({})
+            elif self.path.startswith("/joined"):   # a meeting joined from the menu bar's list (app/main.swift)
+                joined_by_hand(str(body.get("meet") or ""))
                 self._json({})
             elif self.path.startswith("/note"):   # the Sales Coach app's own events, into this log
                 log(f"app: {str(body.get('msg') or '')[:200]}")

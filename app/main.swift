@@ -53,19 +53,27 @@ let issuesURL = URL(string: "https://github.com/rmmarketingmcc/sales-coach/issue
 let phoneFlag = recordings.appendingPathComponent(".phone_call")
 func phoneCallOn() -> Bool { FileManager.default.fileExists(atPath: phoneFlag.path) }
 
-// The next meeting on the calendar, from the coach's .schedule.json (the next 24 h of real meetings, kept
-// current for the recorder). The menu bar always counts down to it, never just "Coach".
-func nextMeeting() -> (title: String, start: Date)? {
+// The meetings on the calendar, from the coach's .schedule.json (the next 24 h of real meetings, kept current
+// for the recorder). The menu bar always counts down to the next one, never just "Coach".
+struct Meeting { let title: String; let start: Date; let end: Date; let link: String }
+
+/// The meetings not over yet, soonest first, each with its join link ("" = none on the invite)
+func meetings() -> [Meeting] {
     guard let data = try? Data(contentsOf: recordings.appendingPathComponent(".schedule.json")),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let list = obj["meetings"] as? [[String: Any]] else { return nil }
+          let list = obj["meetings"] as? [[String: Any]] else { return [] }
     let iso = ISO8601DateFormatter()
     let now = Date()
-    return list.compactMap { m -> (title: String, start: Date)? in
-        guard let s = m["start"] as? String, let d = iso.date(from: s), d > now else { return nil }
-        return ((m["title"] as? String ?? "Møde").trimmingCharacters(in: .whitespaces), d)
-    }.min { $0.start < $1.start }
+    return list.compactMap { m -> Meeting? in
+        guard let s = m["start"] as? String, let d = iso.date(from: s) else { return nil }
+        let end = (m["end"] as? String).flatMap(iso.date(from:)) ?? d.addingTimeInterval(1800)
+        guard end > now else { return nil }
+        return Meeting(title: (m["title"] as? String ?? "Møde").trimmingCharacters(in: .whitespaces), start: d,
+                       end: end, link: m["meet"] as? String ?? "")
+    }.sorted { $0.start < $1.start }
 }
+
+func nextMeeting() -> Meeting? { meetings().first { $0.start > Date() } }
 
 /// "2t 46m", "46 min", "under 1 min"
 func untilText(_ seconds: Int) -> String {
@@ -306,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var settings: [String: Any] = [:]   // the coach's switches, from the poll
     var callKey = ""                    // the call the window was last placed for
     var upcoming: [String: Any]? = nil  // the next meeting between calls (title, in_s, meet), from the poll
+    var callNext: [String: Any]? = nil  // on a call: the meeting after it (title, start, meet), from the poll's countdown
     var inCall = false                  // a call going on, from the poll
     // A new version (at most one a week): looked up once a day, offered in the menu, installed on one click
     var latest: String? = nil
@@ -441,15 +450,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             menu.addItem(entry(updateFailed ? "Opdateringen fejlede: prøv igen (\(v))" : "Ny version \(v): opdater", #selector(runUpdate)))
             menu.addItem(.separator())
         }
-        if let n = nextMeeting() {
-            let head = entry("Næste møde: \(n.title), kl. \(clockText(n.start))", nil)
+        // Every meeting not over yet, each one a click to join, also during a call: on a call running late you
+        // jump straight to the next one. The coach's poll has the freshest link for the next meeting.
+        let now = Date()
+        var list = Array(meetings().filter { $0.start < now.addingTimeInterval(24 * 3600) }.prefix(8))
+        let iso = ISO8601DateFormatter()
+        for fresh in [upcoming, callNext].compactMap({ $0 }) {
+            guard let link = fresh["meet"] as? String, !link.isEmpty,
+                  let title = (fresh["title"] as? String)?.trimmingCharacters(in: .whitespaces) else { continue }
+            if let i = list.firstIndex(where: { $0.title == title }) {
+                if list[i].link.isEmpty { list[i] = Meeting(title: title, start: list[i].start, end: list[i].end, link: link) }
+            } else if let start = (fresh["start"] as? String).flatMap(iso.date(from:)) {
+                list.append(Meeting(title: title, start: start, end: start.addingTimeInterval(1800), link: link))
+                list.sort { $0.start < $1.start }
+            }
+        }
+        if !list.isEmpty {
+            let head = entry("Deltag i et møde", nil)
             head.isEnabled = false
             menu.addItem(head)
-            menu.addItem(.separator())
-        }
-        if let up = upcoming, let link = up["meet"] as? String, !link.isEmpty, let inS = up["in_s"] as? Int {
-            let when = inS > 0 ? "om \(inS / 60) min" : "i gang"
-            menu.addItem(entry("Deltag: \(up["title"] as? String ?? "næste møde") (\(when))", #selector(joinNext), tag: link))
+            let next = list.firstIndex { $0.start > now }
+            for (i, m) in list.enumerated() {
+                let name = m.title.count > 46 ? String(m.title.prefix(44)) + "…" : m.title
+                let when = m.start <= now ? "I gang: \(name) · slutter kl. \(clockText(m.end))"
+                    : "kl. \(clockText(m.start))  \(name) · om \(untilText(Int(m.start.timeIntervalSince(now))))"
+                let it = entry(m.link.isEmpty ? "\(when) (intet link)" : when,
+                               m.link.isEmpty ? nil : #selector(joinMeeting(_:)), tag: m.link)
+                if i == next {   // the next one stands out
+                    it.attributedTitle = NSAttributedString(string: it.title, attributes: [
+                        .font: NSFont.menuFont(ofSize: 0).withWeight(.semibold)])
+                }
+                menu.addItem(it)
+            }
             menu.addItem(.separator())
         }
         menu.addItem(entry(phoneCallOn() ? "Stop telefonopkald" : "Start telefonopkald (højttaler på)",
@@ -581,8 +613,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         do { try p.run() } catch { updating = false; updateFailed = true }
     }
 
-    @objc func joinNext(_ sender: NSMenuItem) {
-        if let link = sender.representedObject as? String, let url = URL(string: link) { NSWorkspace.shared.open(url) }
+    /// The meeting's own screen comes up (you still click to join there); the coach then never opens it again by itself.
+    @objc func joinMeeting(_ sender: NSMenuItem) {
+        guard let link = sender.representedObject as? String, let url = URL(string: link) else { return }
+        NSWorkspace.shared.open(url)
+        post("/joined", ["meet": link])
     }
     @objc func toggleJoin() { post("/settings", ["auto_join": !((settings["auto_join"] as? Bool) ?? true)]) }
 
@@ -743,6 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             var settings: [String: Any]? = nil
             var newCall: String? = nil
             var up: [String: Any]? = nil
+            var cn: [String: Any]? = nil
             var inCall = false
             var chatNotice: (call: String, text: String)? = nil
             let mm = { (s: Int) in "\(s / 60):" + String(format: "%02d", s % 60) }
@@ -757,6 +793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 if inCall {
                     let share = (st["share"] as? Int).map { "\($0)%" } ?? "live"
                     title = "● \(share)"
+                    cn = (st["countdown"] as? [String: Any])?["next"] as? [String: Any]
                     if let cd = st["countdown"] as? [String: Any], let left = cd["left_s"] as? Int {
                         let next = cd["next"] as? [String: Any]
                         if let inS = next?["in_s"] as? Int, inS <= 300 {
@@ -797,6 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 }
                 if let settings { self.settings = settings }
                 self.upcoming = up
+                self.callNext = cn
                 self.inCall = inCall
                 if data != nil { self.muteWatch(active: inCall) }
                 if let chatNotice, !self.noticeTried.contains(chatNotice.call) {

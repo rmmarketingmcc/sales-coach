@@ -94,14 +94,16 @@ def own_domains(items: list[dict] | None) -> set[str]:
 
 def write_schedule(data_dir: Path, recordings: Path) -> None:
     """The next 24 h of real meetings to .schedule.json: the recorder never cuts a calendar meeting
-    short (its stop-after-10-quiet-minutes only applies outside them)."""
+    short (its stop-after-10-quiet-minutes only applies outside them), and the menu bar lists them, each with its
+    join link."""
     now = datetime.now(timezone.utc)
     items = events(data_dir, now - timedelta(hours=2), now + timedelta(hours=24))
     if items is None:
         return   # keep the old file; the recorder falls back to a 30 min quiet limit once it is stale
     z = lambda v: parse_ts(v).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # noqa: E731
     body = {"updated": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "meetings": [{"title": ev.get("title") or "", "start": z(ev["start"]), "end": z(ev["end"])}
+            "meetings": [{"title": ev.get("title") or "", "start": z(ev["start"]), "end": z(ev["end"]),
+                          "meet": ev.get("meet") or ""}
                          for ev in items if is_call(ev)]}
     tmp = recordings / ".schedule.json.tmp"
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1))
