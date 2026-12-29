@@ -744,6 +744,42 @@ struct Schedule {
     }
 }
 
+/// Every rule that stops a recording runs on the main thread's 1 s poll, so a main thread stuck in a system call
+/// stops them all: one recording can then run for half a day (gigabytes) and miss the next call. This checks the
+/// poll from its own queue and exits when it has not run for `limit`; launchd (KeepAlive) starts the recorder again
+/// and recoverInterruptedRecordings hands the cut-off recording to the coach. Uptime, not wall time, so a Mac
+/// waking from sleep is not a stall.
+final class MainWatchdog {
+    static let limit: TimeInterval = 90
+    private let lock = NSLock()
+    private var lastBeat = DispatchTime.now()
+    private var timer: DispatchSourceTimer?
+
+    func beat() {
+        lock.lock()
+        lastBeat = DispatchTime.now()
+        lock.unlock()
+    }
+
+    func start() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "callrec.watchdog", qos: .utility))
+        timer.schedule(deadline: .now() + 15, repeating: 15)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stalled = Double(DispatchTime.now().uptimeNanoseconds - self.lastBeat.uptimeNanoseconds) / 1e9
+            self.lock.unlock()
+            guard stalled >= MainWatchdog.limit else { return }
+            log("main loop stuck for \(Int(stalled)) s, exiting so launchd starts the recorder again")
+            _exit(70)
+        }
+        timer.resume()
+        self.timer = timer
+    }
+}
+
+let watchdog = MainWatchdog()
+
 final class Controller {
     private var recording: Recording?
     private var holdTicks = 0
@@ -754,6 +790,7 @@ final class Controller {
     private var scheduleReadAt = Date.distantPast
 
     func tick() {
+        watchdog.beat()
         let holders = micHolders().filter(isMeetingApp)
         let now = Date()
         let phone = FileManager.default.fileExists(atPath: phoneFlag.path)
@@ -927,4 +964,11 @@ for sig in [SIGTERM, SIGINT] {
     signalSources.append(source)
 }
 Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { _ in controller.tick() }
+watchdog.start()
+// Testing the watchdog: --stall-main <s> blocks the main thread after 5 s, as a hung audio call does.
+//   SALES_COACH_ROOT=<dir> <binary> --stall-main 200   -> "main loop stuck for 90 s, exiting" after ~95 s
+if let index = arguments.firstIndex(of: "--stall-main"), index + 1 < arguments.count,
+   let seconds = Double(arguments[index + 1]) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { log("test: blocking the main thread"); Thread.sleep(forTimeInterval: seconds) }
+}
 RunLoop.main.run()
